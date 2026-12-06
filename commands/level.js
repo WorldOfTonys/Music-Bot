@@ -13,7 +13,7 @@ export const data = new SlashCommandBuilder()
 
 export async function execute(interaction) {
   const targetUser = interaction.options.getUser("user") || interaction.user;
-  const stats = getUserStats(interaction.guild.id, targetUser.id);
+  const stats = await getUserStats(interaction.guild.id, targetUser.id);
 
   const nextLevelMessages = (stats.level + 1) * MESSAGES_PER_LEVEL;
   const messagesRemaining = nextLevelMessages - stats.messages;
