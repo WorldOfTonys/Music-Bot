@@ -3,7 +3,11 @@ import { Client, GatewayIntentBits, REST, Routes, Collection } from "discord.js"
 import * as artist from "./commands/artist.js";
 import * as album  from "./commands/album.js";
 import * as song   from "./commands/song.js";
+import * as level  from "./commands/level.js";
+import * as add    from "./commands/add.js";
+import * as remove from "./commands/remove.js";
 import { handleMessage as handleCounting } from "./counting.js";
+import { handleMessage as handleLeveling } from "./leveling.js";
 import http from "http";
 
 const client = new Client({
@@ -14,9 +18,11 @@ const client = new Client({
     GatewayIntentBits.GuildMessageReactions,
   ],
 });
+
+const allCommands = [artist, album, song, level, add, remove];
 const commands = new Collection();
 
-for (const cmd of [artist, album, song]) {
+for (const cmd of allCommands) {
   commands.set(cmd.data.name, cmd);
 }
 
@@ -145,8 +151,9 @@ const REPLY_CHANNEL_ID = "1536832067290275910";
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
 
-  // Handle counting system
+  // Handle counting & leveling systems
   await handleCounting(message);
+  await handleLeveling(message);
 
   // Handle duck mention replies
   if (message.channel.id === REPLY_CHANNEL_ID && message.mentions.has(client.user)) {
@@ -163,7 +170,7 @@ client.on("messageCreate", async (message) => {
 const rest = new REST().setToken(process.env.DISCORD_TOKEN);
 await rest.put(
   Routes.applicationGuildCommands(process.env.CLIENT_ID, process.env.GUILD_ID),
-  { body: [artist.data, album.data, song.data].map(c => c.toJSON()) }
+  { body: allCommands.map((c) => c.data.toJSON()) }
 );
 console.log("✅ Slash commands registered.");
 
