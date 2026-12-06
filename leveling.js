@@ -1,14 +1,11 @@
-import fs from "fs";
-import path from "path";
-import { fileURLToPath } from "url";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-const DATA_FILE = path.join(__dirname, "levels.json");
-export const MESSAGES_PER_LEVEL = 45;
+const MESSAGES_PER_LEVEL = 45;
 const LEVEL_UP_CHANNEL_ID = "1579091957777702932";
 const COOLDOWN_MS = 5000;
+const SAVE_INTERVAL_MS = 60000;
+
+const GIST_ID = process.env.GIST_ID;
+const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
+const GIST_FILE = "levels.json";
 
 const MILESTONE_ROLES = {
   25: "1579090553411342387",
@@ -19,14 +16,88 @@ const MILESTONE_ROLES = {
 
 const cooldowns = new Map();
 
-function loadData() {
-  if (!fs.existsSync(DATA_FILE)) return {};
-  return JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
+let cache = {};
+let loaded = false;
+let loadingPromise = null;
+let dirty = false;
+
+async function ensureLoaded() {
+  if (loaded) return;
+  if (loadingPromise) return loadingPromise;
+
+  loadingPromise = (async () => {
+    if (!GIST_ID || !GITHUB_TOKEN) {
+      console.warn("⚠️ GIST_ID or GITHUB_TOKEN missing; level data won't persist across restarts.");
+      loaded = true;
+      return;
+    }
+
+    try {
+      const res = await fetch(`https://api.github.com/gists/${GIST_ID}`, {
+        headers: {
+          Authorization: `Bearer ${GITHUB_TOKEN}`,
+          Accept: "application/vnd.github+json",
+          "User-Agent": "Music-Bot-Leveling",
+        },
+      });
+
+      if (!res.ok) {
+        console.error(`Failed to load Gist (${res.status}): ${await res.text()}`);
+      } else {
+        const json = await res.json();
+        const raw = json.files?.[GIST_FILE]?.content;
+        if (raw) {
+          cache = JSON.parse(raw);
+        }
+      }
+    } catch (err) {
+      console.error("Failed to fetch levels from GitHub Gist:", err);
+    } finally {
+      loaded = true;
+      loadingPromise = null;
+    }
+  })();
+
+  return loadingPromise;
 }
 
-function saveData(data) {
-  fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
+async function flushToGist(force = false) {
+  if (!dirty && !force) return;
+  if (!GIST_ID || !GITHUB_TOKEN) return;
+
+  dirty = false;
+
+  try {
+    const res = await fetch(`https://api.github.com/gists/${GIST_ID}`, {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${GITHUB_TOKEN}`,
+        Accept: "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "User-Agent": "Music-Bot-Leveling",
+      },
+      body: JSON.stringify({
+        files: {
+          [GIST_FILE]: {
+            content: JSON.stringify(cache, null, 2),
+          },
+        },
+      }),
+    });
+
+    if (!res.ok) {
+      dirty = true;
+      console.error(`Failed to update Gist (${res.status}): ${await res.text()}`);
+    }
+  } catch (err) {
+    dirty = true;
+    console.error("Failed to save levels to GitHub Gist:", err);
+  }
 }
+
+setInterval(() => {
+  flushToGist(false);
+}, SAVE_INTERVAL_MS).unref();
 
 async function syncMilestoneRoles(guild, userId, level) {
   const member = await guild.members.fetch(userId).catch(() => null);
@@ -65,7 +136,11 @@ async function sendLevelUpNotification(guild, user, newLevel, unlockedRoles = []
     msg += `\n🏆 Unlocked role(s): ${names}`;
   }
 
-  await channel.send(msg);
+  try {
+    await channel.send(msg);
+  } catch (err) {
+    console.error(`Failed to send level-up message in ${LEVEL_UP_CHANNEL_ID}:`, err);
+  }
 }
 
 export async function handleMessage(message) {
@@ -77,17 +152,20 @@ export async function handleMessage(message) {
   if (cooldowns.has(key) && now - cooldowns.get(key) < COOLDOWN_MS) return;
   cooldowns.set(key, now);
 
-  const data = loadData();
-  if (!data[key]) {
-    data[key] = { messages: 0, level: 0 };
+  await ensureLoaded();
+
+  if (!cache[key]) {
+    cache[key] = { messages: 0, level: 0 };
   }
 
-  data[key].messages += 1;
-  const newLevel = Math.floor(data[key].messages / MESSAGES_PER_LEVEL);
+  cache[key].messages += 1;
+  dirty = true;
 
-  if (newLevel > data[key].level) {
-    data[key].level = newLevel;
-    saveData(data);
+  const newLevel = Math.floor(cache[key].messages / MESSAGES_PER_LEVEL);
+
+  if (newLevel > cache[key].level) {
+    cache[key].level = newLevel;
+    await flushToGist(true);
 
     const unlockedRoles = await syncMilestoneRoles(
       message.guild,
@@ -100,38 +178,40 @@ export async function handleMessage(message) {
       newLevel,
       unlockedRoles
     );
-  } else {
-    saveData(data);
   }
 }
 
 export async function addLevels(guild, user, levelsToAdd) {
-  const data = loadData();
+  await ensureLoaded();
+
   const key = `${guild.id}-${user.id}`;
-  const current = data[key] || { messages: 0, level: 0 };
+  const current = cache[key] || { messages: 0, level: 0 };
 
   const newLevel = current.level + levelsToAdd;
   const newMessages = Math.max(current.messages, newLevel * MESSAGES_PER_LEVEL);
 
-  data[key] = { messages: newMessages, level: newLevel };
-  saveData(data);
+  cache[key] = { messages: newMessages, level: newLevel };
+  dirty = true;
+  await flushToGist(true);
 
   const unlockedRoles = await syncMilestoneRoles(guild, user.id, newLevel);
   await sendLevelUpNotification(guild, user, newLevel, unlockedRoles);
 
-  return data[key];
+  return cache[key];
 }
 
 export async function removeLevels(guild, user, levelsToRemove) {
-  const data = loadData();
+  await ensureLoaded();
+
   const key = `${guild.id}-${user.id}`;
-  const current = data[key] || { messages: 0, level: 0 };
+  const current = cache[key] || { messages: 0, level: 0 };
 
   const newLevel = Math.max(0, current.level - levelsToRemove);
   const newMessages = Math.min(current.messages, newLevel * MESSAGES_PER_LEVEL);
 
-  data[key] = { messages: newMessages, level: newLevel };
-  saveData(data);
+  cache[key] = { messages: newMessages, level: newLevel };
+  dirty = true;
+  await flushToGist(true);
 
   const member = await guild.members.fetch(user.id).catch(() => null);
   if (member) {
@@ -151,11 +231,13 @@ export async function removeLevels(guild, user, levelsToRemove) {
     }
   }
 
-  return data[key];
+  return cache[key];
 }
 
-export function getUserStats(guildId, userId) {
-  const data = loadData();
+export async function getUserStats(guildId, userId) {
+  await ensureLoaded();
   const key = `${guildId}-${userId}`;
-  return data[key] || { messages: 0, level: 0 };
+  return cache[key] || { messages: 0, level: 0 };
 }
+
+export { MESSAGES_PER_LEVEL };
