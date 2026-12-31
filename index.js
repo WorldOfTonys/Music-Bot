@@ -56,6 +56,7 @@ const REPLIES = {
     "CALM DOWN BEFORE I MOLT ALL OVER YOUR KEYBOARD!",
     "You're blowing out my speakers!",
     "Noise complaint filed. Expect a bill in the mail."
+    
   ],
   question: [
     "I don't like questions.", 
@@ -93,7 +94,8 @@ const REPLIES = {
     "Do I look like a fortune teller in a leather jacket?",
     "Is this a pop quiz? Because I didn't study.",
     "I'll answer if you guess my favourite drop-tuning.",
-    "The answer is hidden somewhere in a 10-minute bass solo."
+    "The answer is hidden somewhere in a 10-minute bass solo.",
+    "I don't know the answer. I'm just a silly duck. <@{1563654356572700712}>, do you know the answer?"
   ],
   other: [
     "Sure, whatevs.", 
